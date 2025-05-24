@@ -1,3 +1,7 @@
+# Mac and custom
+*.DS_Store
+Figures/
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]

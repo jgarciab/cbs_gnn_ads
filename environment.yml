@@ -1,0 +1,17 @@
+name: gnn_ads_env
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pandas=2.2.3
+  - numpy=2.2.6
+  - matplotlib=3.10.3
+  - seaborn=0.13.2
+  - scipy=1.15.2
+  - openpyxl=3.1.5
+  - jupyter=1.1.1
+  - ipykernel=6.29.5
+  - pip=25.1.1
+  - scikit-learn=1.6.1
+  - pip:
+      - textalloc==1.0.3
