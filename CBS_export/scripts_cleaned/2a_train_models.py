@@ -376,7 +376,7 @@ def hyperparameter_tuning_lm(
 
 
 def hyperparameter_tuning_boost(
-    X_train: pd.DataFrame, y_train: pd.Series, name_layer: str, n_trials: int = 100
+    X_train: pd.DataFrame, y_train: pd.Series, name_layer: str, n_trials: int = 100, viz: bool = False,
 ) -> Tuple[Dict[str, Any], HistGradientBoostingClassifier]:
     """
     Tune hyperparameters for a HistGradientBoostingClassifier using optuna.
@@ -418,18 +418,19 @@ def hyperparameter_tuning_boost(
     study = optuna.create_study(direction="maximize")
     study.optimize(objective, n_trials=n_trials)
     
-    # Save visualization figures.
-    for viz_func in [
-        plot_optimization_history,
-        plot_parallel_coordinate,
-        plot_contour,
-        plot_param_importances,
-        plot_slice,
-        plot_edf,
-    ]:
-        fig = viz_func(study)
-        fig.write_image(f"{f.path_results}/hyperparameter_optuna/boost_{name_layer}_{viz_func.__name__}.png")
-        fig.show()
+    if viz:
+        # Save visualization figures.
+        for viz_func in [
+            plot_optimization_history,
+            plot_parallel_coordinate,
+            plot_contour,
+            plot_param_importances,
+            plot_slice,
+            plot_edf,
+        ]:
+            fig = viz_func(study)
+            fig.write_image(f"{f.path_results}/hyperparameter_optuna/boost_{name_layer}_{viz_func.__name__}.png")
+            fig.show()
     
     final_model = HistGradientBoostingClassifier(**study.best_params, random_state=42)
     final_model.fit(X_train, y_train)
@@ -602,3 +603,5 @@ print(sorted(zip(model.coef_[0], vars_study + ["educ"])))
 df_sample_p_proc[vars_study + ["ind_outcome", "school"]].to_parquet(
     "../data_processing/data_mediation.parquet", index=False
 )
+
+# %%

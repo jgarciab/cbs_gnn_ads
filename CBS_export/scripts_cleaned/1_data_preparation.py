@@ -29,7 +29,6 @@ Sections:
 # ===============================
 # Section 0: Imports & Setup
 # ===============================
-
 import os
 import pickle
 from typing import Any, Dict, List, Optional, Union
@@ -44,6 +43,7 @@ from torch_geometric.data import HeteroData
 
 # Custom modules
 import config as f
+import netcbs_new as netcbs_new
 import netcbs
 
 # %%
@@ -100,8 +100,69 @@ df_outcome, meta = f.read_file_current_version(
 # Merge outcome with the sample.
 df_educ_f = pd.merge(df_educ_f, df_outcome, how="left", indicator=True)
 
+# Print merge statistics.
+print(df_educ_f["_merge"].value_counts())  # e.g., shows number of matched vs. left_only
+
 # Save the resulting sample as a Parquet file.
 df_educ_f.to_parquet(f.path_sample_step1, index=False)
+
+
+# %%
+# ===============================
+# Section 2b: Process Historical Address Data (Registration Data) with Polars
+# ===============================
+# Compute registration time (days living in each address) for persons living in NL in 2010.
+df_reg = (
+    pl.scan_csv(
+        f.path_gba_adres_object,
+        separator=";",
+        schema_overrides={"RINPERSOON": pl.String},
+    )
+    .filter(pl.col("GBADATUMEINDEADRESHOUDING") > 20100000)
+    .with_columns([pl.lit(20100101).alias("min_date"), pl.lit(20231231).alias("max_date")])
+    .with_columns(
+        [
+            pl.max_horizontal("min_date", "GBADATUMAANVANGADRESHOUDING").alias("min_date"),
+            pl.min_horizontal("max_date", "GBADATUMEINDEADRESHOUDING").alias("max_date"),
+        ]
+    )
+    .with_columns(
+        [
+            pl.col("min_date").cast(pl.String).str.strptime(pl.Date, "%Y%m%d").alias("start_date"),
+            pl.col("max_date").cast(pl.String).str.strptime(pl.Date, "%Y%m%d").alias("end_date"),
+        ]
+    )
+    .select(
+        [
+            "RINPERSOON",
+            "RINPERSOONS",
+            (pl.lit(1) + (pl.col("end_date") - pl.col("start_date")).dt.total_days()).alias("reg_time"),
+        ]
+    )
+    .group_by(["RINPERSOON", "RINPERSOONS"])
+    .sum()
+    .collect()
+)
+print(df_reg)
+
+# Join registration time to the sample from step 1.
+df_sample = (
+    pl.read_parquet(f.path_sample_step1)
+    .join(df_reg, on=["RINPERSOON", "RINPERSOONS"], how="left")
+)
+print(df_sample.head())
+
+# Filter the sample: keep observations with a valid outcome ("_merge" == "both") and with reg_time > 12 years.
+print("Number of students", df_sample.shape[0])
+df_sample = df_sample.filter(pl.col("_merge") == "both")
+print("and with outcome available", df_sample.shape[0])
+df_sample = df_sample.filter(pl.col("reg_time") > 12 * 365)
+print("and living at least 12 years in NLD", df_sample.shape[0])
+df_sample.write_parquet(f.path_sample_step2)
+
+# Number of students 194017
+# and with outcome available 189283
+# and living at least 12 years in NLD 188011
 
 # %%
 # ===============================
@@ -292,77 +353,31 @@ df_gemeente, meta = f.read_file_current_version(
     f.path_gemeente_object, "20", usecols=["SOORTOBJECTNUMMER", "RINOBJECTNUMMER", "gem2010"]
 )
 # Read address data and filter for those living in NL in 2010.
-df_add = pd.read_csv(
-    f.path_gba_adres_object,
-    dtype=object,
-    sep=";",
-    usecols=["RINPERSOON", "RINPERSOONS", "SOORTOBJECTNUMMER", "RINOBJECTNUMMER", "GBADATUMEINDEADRESHOUDING"],
+df_add = (
+    pl.scan_csv(
+        f.path_gba_adres_object,
+        separator=";",
+        schema_overrides={"RINPERSOON": pl.String, "RINPERSOONS": pl.String,
+                        "SOORTOBJECTNUMMER": pl.String, "RINOBJECTNUMMER": pl.String,
+                        "GBADATUMEINDEADRESHOUDING": pl.String},
+       )
+    .select(["RINPERSOON", "RINPERSOONS", "SOORTOBJECTNUMMER", "RINOBJECTNUMMER", "GBADATUMEINDEADRESHOUDING"])
+    .filter(pl.col("GBADATUMEINDEADRESHOUDING") > "20100000")
+    .unique(subset=["RINPERSOONS", "RINPERSOON"])
+    .collect()
+    .to_pandas()
 )
-df_add = df_add.loc[df_add["GBADATUMEINDEADRESHOUDING"] > "20100000"].drop_duplicates(
-    subset=["RINPERSOONS", "RINPERSOON"]
-)
+
 # Merge with gemeente info and add alive flag.
 df_add = pd.merge(df_add, df_gemeente, how="left")
 df_add["LIVE2010"] = 1
 df_add.to_parquet(f.path_alive_gemeente, index=False)
 print(df_add.shape)
 
-# %%
-# ===============================
-# Section 9: Process Historical Address Data (Registration Data) with Polars
-# ===============================
-# Compute registration time (days living in each address) for persons living in NL in 2010.
-df_reg = (
-    pl.scan_csv(
-        f.path_gba_adres_object,
-        separator=";",
-        schema_overrides={"RINPERSOON": pl.String},
-    )
-    .filter(pl.col("GBADATUMEINDEADRESHOUDING") > 20100000)
-    .with_columns([pl.lit(20100101).alias("min_date"), pl.lit(20231231).alias("max_date")])
-    .with_columns(
-        [
-            pl.max_horizontal("min_date", "GBADATUMAANVANGADRESHOUDING").alias("min_date"),
-            pl.min_horizontal("max_date", "GBADATUMEINDEADRESHOUDING").alias("max_date"),
-        ]
-    )
-    .with_columns(
-        [
-            pl.col("min_date").cast(pl.String).str.strptime(pl.Date, "%Y%m%d").alias("start_date"),
-            pl.col("max_date").cast(pl.String).str.strptime(pl.Date, "%Y%m%d").alias("end_date"),
-        ]
-    )
-    .select(
-        [
-            "RINPERSOON",
-            "RINPERSOONS",
-            (pl.lit(1) + (pl.col("end_date") - pl.col("start_date")).dt.total_days()).alias("reg_time"),
-        ]
-    )
-    .group_by(["RINPERSOON", "RINPERSOONS"])
-    .sum()
-    .collect()
-)
-print(df_reg)
-
-# Join registration time to the sample from step 1.
-df_sample = (
-    pl.read_parquet(f.path_sample_step1)
-    .join(df_reg, on=["RINPERSOON", "RINPERSOONS"], how="left")
-)
-print(df_sample.head())
-
-# Filter the sample: keep observations with a valid outcome ("_merge" == "both") and with reg_time > 12 years.
-print("Number of students", df_sample.shape[0])
-df_sample = df_sample.filter(pl.col("_merge") == "both")
-print("and with outcome available", df_sample.shape[0])
-df_sample = df_sample.filter(pl.col("reg_time") > 12 * 365)
-print("and living at least 12 years in NLD", df_sample.shape[0])
-df_sample.write_parquet(f.path_sample_step2)
 
 # %%
 # ===============================
-# Section 10: Create Variables at Different Levels (Education, Income, Family, School)
+# Section 10a: Add registration time
 # ===============================
 # Read the sample with registration time.
 df_sample = pl.read_parquet(f.path_sample_step2)
@@ -409,7 +424,13 @@ df_full = df_full.with_columns(
     (pl.col("INPBELI").rank().cast(pl.Float64) / pl.col("INPBELI").count()).alias("INPBELI_rank")
 )
 print(df_full.head())
-df_full.write_parquet(f.df_full)
+df_full.write_parquet(f.path_df_full)
+
+# %%
+# ===============================
+# Section 10: Create Variables at Different Levels (Education, Income, Family, School)
+# ===============================
+# Read the sample with registration time.
 
 # Process school-level data from BO registration.
 df_bo = pl.scan_parquet(f.path_bo_file10).filter(pl.col("RINPERSOON") != "")
@@ -604,6 +625,29 @@ df_sample_sib_par_gr = df_sample_sib_par_gr.with_columns(
 )
 df_sample_sib_par_gr.write_parquet(f.path_sample_step3)
 
+# %%
+# ===============================
+# Section 10c: Create Variables at Different Levels (Education, Income, Family, School)
+# ===============================
+import os
+import pickle
+from typing import Any, Dict, List, Optional, Union
+
+import numpy as np
+import pandas as pd
+import pylab as plt
+import polars as pl
+import torch
+from sklearn.preprocessing import MinMaxScaler
+from torch_geometric.data import HeteroData
+
+# Custom modules
+import config as f
+import netcbs_new as netcbs_new
+import netcbs
+
+df_full = pl.read_parquet(f.path_df_full)
+
 # Final sample: join with additional individual characteristics.
 df_sample_final = pl.read_parquet(f.path_sample_step3)
 df_sample_final = df_sample_final.join(
@@ -615,7 +659,7 @@ print(df_sample_final.shape)
 
 # Neighbors.
 query = "[neig_income, neig_income_rank, neig_educ] -> Neighbors[101] -> Sample"
-df_sample_final = netcbs.transform(
+df_sample_final = netcbs_new.transform(
     query,
     df_sample=df_sample_final,
     df_agg=df_full.select(
@@ -626,7 +670,7 @@ df_sample_final = netcbs.transform(
         pl.col("attainment_3").alias("neig_educ"),
     ),
     year=2011,
-    agg_funcs=[pl.mean, pl.std],
+    agg_funcs=["mean", "stddev_samp"],
 )
 f.path_sample_step4 = "../data_processing/sample_education_outcome_family_migration.parquet"
 df_sample_final.write_parquet(f.path_sample_step4)
@@ -649,8 +693,6 @@ df_sample_final_n = df_sample_final.join(
 )
 print(df_sample_final_n.columns)
 
-# Keep selected variables and convert to pandas for further processing.
-import numpy as np  # Re-import if needed
 
 df_sample_p = df_sample_final_n.select([
     "RINPERSOONS",
@@ -705,11 +747,11 @@ df_sample_p = df_sample_final_n.select([
     pl.col("std_sum_INPBELI_rank").alias("school_std_income_rank"),
     pl.col("mean_mean_INPPINK").alias("school_mean_parents_with_income"),
     pl.col("mean_neig_income").alias("neig_mean_income"),
-    pl.col("std_neig_income").alias("neig_std_income"),
+    pl.col("stddev_samp_neig_income").alias("neig_std_income"),
     pl.col("mean_neig_income_rank").alias("neig_mean_income_rank"),
-    pl.col("std_neig_income_rank").alias("neig_std_income_rank"),
+    pl.col("stddev_samp_neig_income_rank").alias("neig_std_income_rank"),
     pl.col("mean_neig_educ").alias("neig_mean_educ"),
-    pl.col("std_neig_educ").alias("neig_std_educ"),
+    pl.col("stddev_samp_neig_educ").alias("neig_std_educ"),
 ])
 df_sample_p = df_sample_p.to_pandas()
 
@@ -750,7 +792,7 @@ descriptive["n"] = df_sample_p.count(axis=0)
 descriptive["n_cat"] = df_sample_p.apply(lambda x: len(set(x.dropna())), axis=0)
 descriptive = descriptive[["n_cat", "n", "mean", "std", "1%", "10%", "50%", "90%", "99%"]]
 descriptive.loc[descriptive["n_cat"] > 10, "n_cat"] = "Cont"
-display(descriptive)
+print(descriptive)
 descriptive.to_csv("../results/to_export/variables_stats.csv")
 
 # Compute correlation table.
@@ -762,7 +804,7 @@ pd.read_csv("../results/to_export/variables_stats.csv", index_col=0).to_excel(".
 pd.read_csv("../results/to_export/variables_corr.csv", index_col=0).to_excel("../results/to_export/variables_corr.xlsx")
 
 # Spearman correlation for variables with "rank".
-corr_spearman = df_sample_p.corr(method="spearman")
+corr_spearman = df_sample_p.corr(method="spearman", numeric_only=True)
 corr_spearman = corr_spearman.loc[[col for col in corr_spearman.columns if "rank" in col]]
 corr_spearman = corr_spearman.loc[:, [col.rsplit("_", 1)[0] for col in corr_spearman.index]]
 print(corr_spearman)
@@ -818,11 +860,11 @@ a = a.sort_values(by="rank")
 a.to_excel("../results/to_export/summary_mother_income_father_known.xlsx")
 print(a)
 print(a.sum())
-print(a.sort_values(by=("ind_outcome", 0)))
+print(a.sort_values(by=("n_university", 0)))
 
 # %%
 # ===============================
-# Section 10: Prepare Data for Graph Neural Network (GNN)
+# Section 15: Prepare Data for Graph Neural Network (GNN)
 # ===============================
 from torch_geometric.data import HeteroData
 
@@ -976,6 +1018,8 @@ dl_child = (
     pl.read_parquet(f.path_sample_for_models_preproc_imp)
     .with_columns(pl.col("RINPERSOON").replace_strict(d_child_rin_id).alias("ID"))
 )
+
+# Requires running the first few cells of notebook 2 (sorry!)
 # Add train/test split.
 df_train = pl.read_parquet(f.path_sample_model_index_rinpersoon)
 dl_child = dl_child.join(
@@ -1086,7 +1130,7 @@ with open("../data_final/data_final_gnn.pickle", "wb+") as file:
 
 # %%
 # ===============================
-# Section 11: Network Statistics
+# Section 16: Network Statistics
 # ===============================
 def summarize_statistics(data: HeteroData) -> Dict[Any, Any]:
     """
@@ -1132,3 +1176,5 @@ def summarize_statistics(data: HeteroData) -> Dict[Any, Any]:
 
 net_summary = summarize_statistics(data)
 pd.DataFrame(net_summary).T.to_csv("../results/to_export/network_stats.csv")
+
+# %%
