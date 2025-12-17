@@ -1,7 +1,6 @@
 # Prediction Gaps: Rethinking educational outcomes through differences in model performance
 
-This repository contains the code and scripts used to generate the figures in the paper "Prediction Gaps: Rethinking educational outcomes through differences in model performance" by Javier Garcia-Bernardo, Weverthon Barbosa Machado, Eva Jaspers, Samuel Plach4, and Erik Jan
-van Leeuwen. 
+This repository contains the code and scripts used to generate the figures in the paper "Prediction Gaps: Rethinking educational outcomes through differences in model performance" by ANON
 
 ## Repository Structure
 
