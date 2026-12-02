@@ -15,4 +15,3 @@ dependencies:
   - scikit-learn=1.6.1
   - pip:
       - textalloc==1.0.3
-      - pymupdf==1.28.2
